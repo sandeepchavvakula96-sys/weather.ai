@@ -1,4 +1,6 @@
-Flask==3.1.2
+
+streamlit
 requests==2.32.5
 python-dotenv==1.2.1
-gunicorn==23.0.0
+plotly
+pandas
