@@ -1,0 +1,12 @@
+{% extends "base.html" %}{% block title %}Login | WeatherWise AI{% endblock %}
+{% block content %}
+<section class="auth-card">
+  <div class="eyebrow">WELCOME BACK</div><h1>Sign in to WeatherWise</h1><p class="muted">Save your favorite cities and explore your weather dashboard.</p>
+  <form method="POST" class="form-stack">
+    <label>Email address<input type="email" name="email" placeholder="you@example.com" required></label>
+    <label>Password<input type="password" name="password" placeholder="Your password" required></label>
+    <button class="primary-btn" type="submit">Login <span>→</span></button>
+  </form>
+  <p class="form-foot">New here? <a href="{{ url_for('register') }}">Create an account</a></p>
+</section>
+{% endblock %}

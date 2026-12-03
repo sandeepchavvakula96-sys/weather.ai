@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block title %}Favorites | WeatherWise AI{% endblock %}
+{% block content %}
+<div class="eyebrow">YOUR SAVED PLACES</div><h1>Favorite cities</h1><p class="muted">Keep the places you care about one click away.</p>
+<div class="favorites-grid">
+{% for item in favorites %}
+<article class="favorite-card panel"><div class="favorite-icon">📍</div><div><h3>{{ item.city_name }}</h3><p class="muted">{{ item.country }}</p><a href="{{ url_for('dashboard', city=item.city_name) }}">View weather →</a></div><form method="POST" action="{{ url_for('delete_favorite', favorite_id=item.id) }}"><button class="delete-btn" aria-label="Remove favorite">×</button></form></article>
+{% else %}<div class="panel empty-state"><h2>No favorites yet</h2><p class="muted">Search for a city and save it to your favorites.</p><a class="primary-btn inline-btn" href="{{ url_for('dashboard') }}">Explore weather</a></div>{% endfor %}
+</div>
+{% endblock %}

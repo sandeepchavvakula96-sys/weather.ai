@@ -1,0 +1,61 @@
+{% extends "base.html" %}{% block title %}Weather Dashboard | WeatherWise AI{% endblock %}
+{% block content %}
+<section class="hero-row">
+  <div><div class="eyebrow">WEATHER AT A GLANCE</div><h1>Your weather, <span>beautifully clear.</span></h1><p class="muted">Live conditions, upcoming forecasts and helpful daily suggestions.</p></div>
+  <form class="search-form" method="POST" action="{{ url_for('dashboard') }}">
+    <input name="city" placeholder="Search any city..." aria-label="City name" required>
+    <button type="submit">Search</button>
+  </form>
+</section>
+{% if current %}
+<section class="weather-hero panel">
+  <div class="weather-main">
+    <div class="location-line">📍 {{ place.name }}{% if place.admin1 %}, {{ place.admin1 }}{% endif %}, {{ place.country }}</div>
+    <div class="weather-temp">{{ current.temperature_2m|round|int }}°<span>{{ 'F' if unit == 'fahrenheit' else 'C' }}</span></div>
+    <div class="condition">{{ current.icon }} {{ current.description }}</div>
+    <div class="feels">Feels like {{ current.apparent_temperature|round|int }}°</div>
+    <div class="unit-switch"><a href="{{ url_for('dashboard', city=place.name, unit='celsius') }}">°C</a><a href="{{ url_for('dashboard', city=place.name, unit='fahrenheit') }}">°F</a></div>
+    {% if logged_in %}<form method="POST" action="{{ url_for('add_favorite') }}"><input type="hidden" name="city" value="{{ place.name }}"><button class="outline-btn" type="submit">＋ Save to favorites</button></form>{% endif %}
+  </div>
+  <div class="weather-art"><div class="sun-glow"></div><div class="big-weather-icon">{{ current.icon }}</div><div class="art-caption">CURRENT CONDITIONS</div></div>
+  <div class="metric-grid">
+    <div class="metric"><span>💧</span><small>Humidity</small><strong>{{ current.relative_humidity_2m }}%</strong></div>
+    <div class="metric"><span>💨</span><small>Wind speed</small><strong>{{ current.wind_speed_10m }} <i>km/h</i></strong></div>
+    <div class="metric"><span>🌡️</span><small>Pressure</small><strong>{{ current.surface_pressure|round|int }} <i>hPa</i></strong></div>
+    <div class="metric"><span>🌧️</span><small>Precipitation</small><strong>{{ current.precipitation }} <i>mm</i></strong></div>
+  </div>
+</section>
+<section class="section-head"><div><div class="eyebrow">NEXT 24 HOURS</div><h2>Hourly forecast</h2></div></section>
+<div class="hourly-strip panel">
+  {% for i in range(24) %}
+  <div class="hour-item"><small>{{ hourly.time[i][11:16] }}</small><span>{{ icon(hourly.weather_code[i]) }}</span><strong>{{ hourly.temperature_2m[i]|round|int }}°</strong><small>💧 {{ hourly.precipitation_probability[i] or 0 }}%</small></div>
+  {% endfor %}
+</div>
+<section class="section-head"><div><div class="eyebrow">THE WEEK AHEAD</div><h2>7-day forecast</h2></div></section>
+<div class="forecast-grid panel">
+  {% for i in range(7) %}
+  <div class="forecast-day"><strong>{{ daily.time[i] }}</strong><span>{{ icon(daily.weather_code[i]) }}</span><div>{{ description(daily.weather_code[i]) }}</div><b>{{ daily.temperature_2m_max[i]|round|int }}° <small>/ {{ daily.temperature_2m_min[i]|round|int }}°</small></b><small>🌧 {{ daily.precipitation_probability_max[i] or 0 }}%</small></div>
+  {% endfor %}
+</div>
+<section class="section-head"><div><div class="eyebrow">WEATHER INTELLIGENCE</div><h2>AI weather suggestions</h2><p class="muted">Helpful tips generated from the current forecast.</p></div></section>
+<div class="tips-grid">
+  {% for tip in suggestions %}
+  <article class="tip-card panel"><div class="tip-icon">{{ tip.icon }}</div><div><h3>{{ tip.title }}</h3><p>{{ tip.text }}</p></div></article>
+  {% endfor %}
+</div>
+<section class="section-head"><div><div class="eyebrow">WEATHER ANALYTICS</div><h2>Temperature trend</h2></div></section>
+<div class="chart-panel panel"><canvas id="temperatureChart"></canvas></div>
+{% else %}
+<div class="empty-state panel"><div class="empty-icon">🌦️</div><h2>Search for a city to begin</h2><p class="muted">Try Pune, Mumbai, London or Tokyo.</p></div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if current %}
+<script>
+const chartLabels = {{ daily.time|tojson }};
+const maxTemps = {{ daily.temperature_2m_max|tojson }};
+const minTemps = {{ daily.temperature_2m_min|tojson }};
+createTemperatureChart(chartLabels, maxTemps, minTemps, "{{ '°F' if unit == 'fahrenheit' else '°C' }}");
+</script>
+{% endif %}
+{% endblock %}
