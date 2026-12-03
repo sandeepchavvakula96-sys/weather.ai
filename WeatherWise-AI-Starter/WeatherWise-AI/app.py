@@ -1,20 +1,26 @@
 
+import time
 import streamlit as st
 
-from config import Config
-from supabase_client import auth_request, db_request
+from supabase_client import (
+    auth_request,
+    db_request,
+    refresh_session,
+)
+
 from weather_service import (
     search_city,
     get_weather,
     weather_description,
     weather_icon,
 )
+
 from ai_suggestions import generate_suggestions
 
 
-# --------------------------------------------------
+# ==================================================
 # PAGE CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 st.set_page_config(
     page_title="WeatherWise AI",
@@ -24,17 +30,19 @@ st.set_page_config(
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # SESSION STATE
-# --------------------------------------------------
+# ==================================================
 
 DEFAULTS = {
     "access_token": None,
     "refresh_token": None,
     "user_id": None,
     "email": None,
+    "expires_at": 0,
     "city": "Pune",
     "unit": "celsius",
+    "auth_message": None,
 }
 
 for key, value in DEFAULTS.items():
@@ -49,37 +57,156 @@ def is_logged_in():
     )
 
 
-def show_message(message, message_type="info"):
-    if message_type == "success":
-        st.success(message)
-    elif message_type == "error":
-        st.error(message)
-    else:
-        st.info(message)
+def clear_session():
+    for key, value in DEFAULTS.items():
+        st.session_state[key] = value
 
 
-# --------------------------------------------------
-# AUTHENTICATION
-# --------------------------------------------------
+def save_session(result):
+    """Save the Supabase authentication response."""
 
-def register_user():
-    with st.form("register_form"):
-        st.subheader("Create your account")
-        email = st.text_input("Email address")
-        password = st.text_input("Password", type="password")
-        confirm_password = st.text_input(
-            "Confirm password", type="password"
+    user = result.get("user") or {}
+    session = result.get("session") or result
+
+    access_token = session.get("access_token")
+    refresh_token = session.get("refresh_token")
+
+    if not access_token or not user.get("id"):
+        raise ValueError(
+            "Supabase did not return a valid login session. "
+            "Check your email confirmation settings."
         )
+
+    st.session_state["access_token"] = access_token
+    st.session_state["refresh_token"] = refresh_token
+    st.session_state["user_id"] = user["id"]
+    st.session_state["email"] = user.get("email", "")
+    st.session_state["expires_at"] = (
+        time.time() + int(session.get("expires_in", 3600)) - 60
+    )
+
+
+def restore_session():
+    """Refresh an expired access token when possible."""
+
+    if not st.session_state.get("refresh_token"):
+        return
+
+    if not is_logged_in():
+        return
+
+    if time.time() < st.session_state.get("expires_at", 0):
+        return
+
+    try:
+        result = refresh_session(
+            st.session_state["refresh_token"]
+        )
+        save_session(result)
+
+    except Exception:
+        clear_session()
+        st.session_state["auth_message"] = (
+            "Your session expired. Please log in again."
+        )
+
+
+restore_session()
+
+
+def show_auth_message():
+    message = st.session_state.get("auth_message")
+
+    if message:
+        st.info(message)
+        st.session_state["auth_message"] = None
+
+
+# ==================================================
+# AUTHENTICATION
+# ==================================================
+
+def login_user():
+    st.subheader("Welcome back")
+    st.write("Sign in to your WeatherWise AI account.")
+
+    with st.form("login_form"):
+        email = st.text_input(
+            "Email address",
+            placeholder="you@example.com",
+        )
+
+        password = st.text_input(
+            "Password",
+            type="password",
+            placeholder="Enter your password",
+        )
+
         submitted = st.form_submit_button(
-            "Create Account",
+            "Login",
             use_container_width=True,
+            type="primary",
         )
 
     if submitted:
-        email = email.strip()
+        email = email.strip().lower()
+
+        if not email or not password:
+            st.error("Please enter your email and password.")
+            return
+
+        try:
+            with st.spinner("Signing you in..."):
+                result = auth_request(
+                    "token?grant_type=password",
+                    {
+                        "email": email,
+                        "password": password,
+                    },
+                )
+
+                save_session(result)
+
+            st.success("Login successful!")
+            st.rerun()
+
+        except Exception as exc:
+            st.error(f"Login failed: {exc}")
+
+
+def register_user():
+    st.subheader("Create your account")
+    st.write("Join WeatherWise AI and save your favorite cities.")
+
+    with st.form("register_form"):
+        email = st.text_input(
+            "Email address",
+            placeholder="you@example.com",
+        )
+
+        password = st.text_input(
+            "Create password",
+            type="password",
+            placeholder="Minimum 8 characters",
+        )
+
+        confirm_password = st.text_input(
+            "Confirm password",
+            type="password",
+            placeholder="Enter your password again",
+        )
+
+        submitted = st.form_submit_button(
+            "Create Account",
+            use_container_width=True,
+            type="primary",
+        )
+
+    if submitted:
+        email = email.strip().lower()
 
         if not email or "@" not in email:
-            st.error("Please enter a valid email address.")
+            st.error("Enter a valid email address.")
             return
 
         if len(password) < 8:
@@ -91,66 +218,32 @@ def register_user():
             return
 
         try:
-            result = auth_request(
-                "signup",
-                {"email": email, "password": password},
-            )
-
-            if result.get("session"):
-                st.session_state.access_token = (
-                    result["session"]["access_token"]
+            with st.spinner("Creating your account..."):
+                result = auth_request(
+                    "signup",
+                    {
+                        "email": email,
+                        "password": password,
+                    },
                 )
-                st.session_state.refresh_token = (
-                    result["session"].get("refresh_token")
-                )
-                st.session_state.user_id = result["user"]["id"]
-                st.session_state.email = email
 
+            user = result.get("user") or {}
+            session = result.get("session")
+
+            if session and user.get("id"):
+                save_session(result)
                 st.success("Account created successfully!")
                 st.rerun()
+
             else:
                 st.success(
-                    "Account created. Check your email to confirm "
-                    "your account, then log in."
+                    "Your account has been created. "
+                    "Please check your email and confirm your "
+                    "account before logging in."
                 )
 
         except Exception as exc:
             st.error(f"Registration failed: {exc}")
-
-
-def login_user():
-    with st.form("login_form"):
-        st.subheader("Welcome back")
-        email = st.text_input("Email address")
-        password = st.text_input("Password", type="password")
-
-        submitted = st.form_submit_button(
-            "Login",
-            use_container_width=True,
-        )
-
-    if submitted:
-        try:
-            result = auth_request(
-                "token?grant_type=password",
-                {
-                    "email": email.strip(),
-                    "password": password,
-                },
-            )
-
-            st.session_state.access_token = result["access_token"]
-            st.session_state.refresh_token = result.get("refresh_token")
-            st.session_state.user_id = result["user"]["id"]
-            st.session_state.email = result["user"].get(
-                "email", email.strip()
-            )
-
-            st.success("Login successful!")
-            st.rerun()
-
-        except Exception as exc:
-            st.error(f"Login failed: {exc}")
 
 
 def logout_user():
@@ -166,20 +259,24 @@ def logout_user():
         except Exception:
             pass
 
-    for key, value in DEFAULTS.items():
-        st.session_state[key] = value
+    clear_session()
 
-    st.success("You have been logged out.")
+    st.session_state["auth_message"] = (
+        "You have successfully logged out."
+    )
+
     st.rerun()
 
 
-# --------------------------------------------------
+# ==================================================
 # WEATHER DISPLAY
-# --------------------------------------------------
+# ==================================================
 
 def display_weather(city, unit):
+
     try:
         with st.spinner(f"Getting weather for {city}..."):
+
             place = search_city(city)
             weather = get_weather(place, unit)
 
@@ -190,12 +287,16 @@ def display_weather(city, unit):
         current_code = current.get("weather_code", 0)
 
         description = weather_description(current_code)
+
         icon = weather_icon(
             current_code,
             current.get("is_day", 1),
         )
 
-        suggestions = generate_suggestions(current, daily)
+        suggestions = generate_suggestions(
+            current,
+            daily,
+        )
 
         # Save search history for logged-in users.
         if is_logged_in():
@@ -206,7 +307,7 @@ def display_weather(city, unit):
                     payload={
                         "user_id": st.session_state.user_id,
                         "city_name": place["name"],
-                        "country": place["country"],
+                        "country": place.get("country", ""),
                     },
                     prefer="return=minimal",
                 )
@@ -216,11 +317,12 @@ def display_weather(city, unit):
         st.markdown("---")
 
         st.subheader(
-            f"📍 {place['name']}, {place.get('country', '')}"
+            f"📍 {place['name']}, "
+            f"{place.get('country', '')}"
         )
 
         st.markdown(
-            f"<h1 style='font-size:65px; margin-bottom:0;'>"
+            f"<h1 style='font-size:65px;margin-bottom:0;'>"
             f"{icon} {current.get('temperature', '--')}°"
             f"</h1>",
             unsafe_allow_html=True,
@@ -228,7 +330,9 @@ def display_weather(city, unit):
 
         st.markdown(f"### {description}")
 
-        temp_unit = "°C" if unit == "celsius" else "°F"
+        temp_unit = (
+            "°C" if unit == "celsius" else "°F"
+        )
 
         col1, col2, col3, col4 = st.columns(4)
 
@@ -252,7 +356,8 @@ def display_weather(city, unit):
             f"{current.get('surface_pressure', '--')} hPa",
         )
 
-        # Hourly forecast
+        # HOURLY FORECAST
+
         st.markdown("---")
         st.subheader("🕒 Hourly Forecast")
 
@@ -265,9 +370,10 @@ def display_weather(city, unit):
         elif isinstance(hourly, dict):
             st.json(hourly)
         else:
-            st.info("Hourly forecast data is unavailable.")
+            st.info("Hourly forecast is unavailable.")
 
-        # Seven-day forecast
+        # DAILY FORECAST
+
         st.markdown("---")
         st.subheader("📅 7-Day Forecast")
 
@@ -280,9 +386,10 @@ def display_weather(city, unit):
         elif isinstance(daily, dict):
             st.json(daily)
         else:
-            st.info("Daily forecast data is unavailable.")
+            st.info("Daily forecast is unavailable.")
 
-        # AI suggestions
+        # AI SUGGESTIONS
+
         st.markdown("---")
         st.subheader("🤖 WeatherWise AI Suggestions")
 
@@ -294,10 +401,12 @@ def display_weather(city, unit):
                 for tip in suggestions:
                     st.info(str(tip))
         else:
-            st.info("No suggestions available.")
+            st.info("No AI suggestions available.")
 
-        # Save to favorites
+        # FAVORITES
+
         if is_logged_in():
+
             st.markdown("---")
             st.subheader("⭐ Save this city")
 
@@ -312,33 +421,43 @@ def display_weather(city, unit):
                         payload={
                             "user_id": st.session_state.user_id,
                             "city_name": place["name"],
-                            "country": place["country"],
+                            "country": place.get("country", ""),
                             "latitude": place["latitude"],
                             "longitude": place["longitude"],
                         },
                         prefer="return=minimal",
                     )
+
                     st.success("City added to favorites!")
+
                 except Exception as exc:
                     st.error(f"Could not save favorite: {exc}")
 
     except Exception as exc:
         st.error(f"Could not load weather: {exc}")
+
         st.info(
             "Check your internet connection, city name, "
             "and Open-Meteo API response."
         )
 
 
-# --------------------------------------------------
+# ==================================================
 # FAVORITES
-# --------------------------------------------------
+# ==================================================
 
 def show_favorites():
+
     st.title("⭐ Favorite Cities")
 
     if not is_logged_in():
-        st.warning("Please log in to manage your favorite cities.")
+        st.warning(
+            "Please log in to manage your favorite cities."
+        )
+        st.info(
+            "Open Login / Register in the sidebar "
+            "to access your saved cities."
+        )
         return
 
     try:
@@ -352,17 +471,25 @@ def show_favorites():
         )
 
         if not rows:
-            st.info("You haven't saved any favorite cities yet.")
+            st.info(
+                "You haven't saved any favorite cities yet."
+            )
             return
 
         for favorite in rows:
-            city_name = favorite.get("city_name", "Unknown")
+
+            city_name = favorite.get(
+                "city_name", "Unknown"
+            )
+
             country = favorite.get("country", "")
             favorite_id = favorite.get("id")
 
             col1, col2 = st.columns([4, 1])
 
-            col1.write(f"📍 **{city_name}, {country}**")
+            col1.write(
+                f"📍 **{city_name}, {country}**"
+            )
 
             if col2.button(
                 "Remove",
@@ -378,8 +505,10 @@ def show_favorites():
                         },
                         prefer="return=minimal",
                     )
+
                     st.success(f"{city_name} removed.")
                     st.rerun()
+
                 except Exception as exc:
                     st.error(f"Could not remove favorite: {exc}")
 
@@ -387,9 +516,9 @@ def show_favorites():
         st.error(f"Could not load favorites: {exc}")
 
 
-# --------------------------------------------------
+# ==================================================
 # SIDEBAR
-# --------------------------------------------------
+# ==================================================
 
 st.sidebar.title("🌦️ WeatherWise AI")
 st.sidebar.caption("Smart Weather Forecasting")
@@ -397,22 +526,51 @@ st.sidebar.caption("Smart Weather Forecasting")
 st.sidebar.markdown("---")
 
 if is_logged_in():
-    st.sidebar.success(
-        f"Logged in as {st.session_state.email}"
+
+    st.sidebar.success("Logged in")
+
+    st.sidebar.write(
+        f"👤 {st.session_state.email}"
     )
+
+    navigation = [
+        "Weather Dashboard",
+        "Favorites",
+        "My Account",
+    ]
+
 else:
-    st.sidebar.info("You are browsing as a guest.")
+
+    st.sidebar.info("Guest Mode")
+
+    st.sidebar.write(
+        "You are browsing as a guest. "
+        "Log in to save your favorite cities."
+    )
+
+    navigation = [
+        "Weather Dashboard",
+        "Favorites",
+        "Login / Register",
+    ]
 
 page = st.sidebar.radio(
     "Navigation",
-    ["Weather Dashboard", "Favorites", "Account"],
+    navigation,
+    key="main_navigation",
 )
 
 st.sidebar.markdown("---")
 
 unit_label = st.sidebar.selectbox(
     "Temperature Unit",
-    ["Celsius (°C)", "Fahrenheit (°F)"],
+    [
+        "Celsius (°C)",
+        "Fahrenheit (°F)",
+    ],
+    index=(
+        0 if st.session_state.unit == "celsius" else 1
+    ),
 )
 
 st.session_state.unit = (
@@ -422,19 +580,28 @@ st.session_state.unit = (
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # MAIN APPLICATION
-# --------------------------------------------------
+# ==================================================
+
+show_auth_message()
 
 if page == "Weather Dashboard":
 
     st.title("🌤️ Weather Dashboard")
+
     st.write(
-        "Explore current weather, forecasts, and intelligent "
-        "weather recommendations."
+        "Explore current weather, forecasts, "
+        "and intelligent weather recommendations."
     )
 
+    if not is_logged_in():
+        st.caption(
+            "Browsing as Guest | Log in to save your favorites."
+        )
+
     with st.form("city_search_form"):
+
         city_input = st.text_input(
             "Search for a city",
             value=st.session_state.city,
@@ -447,6 +614,7 @@ if page == "Weather Dashboard":
         )
 
     if search_button:
+
         if city_input.strip():
             st.session_state.city = city_input.strip()
         else:
@@ -459,23 +627,39 @@ if page == "Weather Dashboard":
 
 
 elif page == "Favorites":
+
     show_favorites()
 
 
-elif page == "Account":
+elif page == "Login / Register":
 
-    st.title("👤 Account")
+    st.title("👤 Your Account")
 
     if is_logged_in():
-        st.success("You are logged in.")
-        st.write(f"**Email:** {st.session_state.email}")
 
-        if st.button("Logout", use_container_width=True):
+        st.success(
+            f"You are logged in as {st.session_state.email}"
+        )
+
+        if st.button(
+            "Go to Weather Dashboard",
+            use_container_width=True,
+        ):
+            st.session_state["main_navigation"] = (
+                "Weather Dashboard"
+            )
+            st.rerun()
+
+        if st.button(
+            "Logout",
+            use_container_width=True,
+        ):
             logout_user()
 
     else:
+
         login_tab, register_tab = st.tabs(
-            ["Login", "Register"]
+            ["🔐 Login", "✨ Register"]
         )
 
         with login_tab:
@@ -485,9 +669,34 @@ elif page == "Account":
             register_user()
 
 
-# --------------------------------------------------
+elif page == "My Account":
+
+    st.title("👤 My Account")
+
+    st.success("You are successfully logged in!")
+
+    st.write(
+        f"**Email:** {st.session_state.email}"
+    )
+
+    st.write(
+        f"**User ID:** {st.session_state.user_id}"
+    )
+
+    if st.button(
+        "Logout",
+        type="primary",
+        use_container_width=True,
+    ):
+        logout_user()
+
+
+# ==================================================
 # FOOTER
-# --------------------------------------------------
+# ==================================================
 
 st.sidebar.markdown("---")
-st.sidebar.caption("WeatherWise AI | Powered by Open-Meteo")
+
+st.sidebar.caption(
+    "WeatherWise AI | Powered by Open-Meteo"
+)
