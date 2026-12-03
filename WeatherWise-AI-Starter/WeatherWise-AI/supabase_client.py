@@ -4,13 +4,8 @@ import requests
 import streamlit as st
 
 
-# =========================================
-# SUPABASE CONFIGURATION
-# =========================================
-
 def get_setting(name):
     """Read configuration from Streamlit Secrets or environment."""
-
     value = os.environ.get(name)
 
     if value:
@@ -28,17 +23,13 @@ def get_supabase_config():
 
     if not url or not key:
         raise RuntimeError(
-            "Supabase credentials are missing. "
-            "Configure SUPABASE_URL and SUPABASE_ANON_KEY "
-            "in Streamlit Cloud Secrets."
+            "Supabase credentials are missing. Add "
+            "SUPABASE_URL and SUPABASE_ANON_KEY "
+            "to Streamlit Cloud Secrets."
         )
 
     return url.rstrip("/"), key
 
-
-# =========================================
-# REQUEST HEADERS
-# =========================================
 
 def _headers(access_token=None, prefer=None):
     _, key = get_supabase_config()
@@ -48,9 +39,9 @@ def _headers(access_token=None, prefer=None):
         "Content-Type": "application/json",
     }
 
-    # Use the authenticated user's token when available.
-    if access_token:
-        headers["Authorization"] = f"Bearer {access_token}"
+    headers["Authorization"] = (
+        f"Bearer {access_token}" if access_token else f"Bearer {key}"
+    )
 
     if prefer:
         headers["Prefer"] = prefer
@@ -58,9 +49,22 @@ def _headers(access_token=None, prefer=None):
     return headers
 
 
-# =========================================
-# AUTHENTICATION REQUEST
-# =========================================
+def _request_error(response):
+    try:
+        data = response.json()
+        message = (
+            data.get("msg")
+            or data.get("message")
+            or data.get("error_description")
+            or data.get("error")
+            or data.get("details")
+            or str(data)
+        )
+    except (ValueError, AttributeError):
+        message = response.text or "Unknown Supabase error"
+
+    return ValueError(f"Supabase error: {message}")
+
 
 def auth_request(
     path,
@@ -79,26 +83,37 @@ def auth_request(
     )
 
     if not response.ok:
-        try:
-            data = response.json()
-            message = (
-                data.get("msg")
-                or data.get("message")
-                or data.get("error_description")
-                or data.get("error")
-                or str(data)
-            )
-        except ValueError:
-            message = response.text
+        raise _request_error(response)
 
-        raise ValueError(f"Supabase authentication error: {message}")
+    if response.content:
+        return response.json()
 
-    return response.json() if response.content else {}
+    return {}
 
 
-# =========================================
-# DATABASE REQUEST
-# =========================================
+def refresh_session(refresh_token):
+    """Get a new access token using the refresh token."""
+    return auth_request(
+        "token?grant_type=refresh_token",
+        {"refresh_token": refresh_token},
+    )
+
+
+def get_current_user(access_token):
+    """Validate the access token and retrieve the Supabase user."""
+    base, _ = get_supabase_config()
+
+    response = requests.get(
+        f"{base}/auth/v1/user",
+        headers=_headers(access_token),
+        timeout=20,
+    )
+
+    if not response.ok:
+        raise _request_error(response)
+
+    return response.json()
+
 
 def db_request(
     table,
@@ -106,16 +121,17 @@ def db_request(
     params=None,
     payload=None,
     prefer=None,
+    access_token=None,
 ):
     base, _ = get_supabase_config()
 
-    # Streamlit session replaces Flask session.
-    token = st.session_state.get("access_token")
+    token = (
+        access_token
+        or st.session_state.get("access_token")
+    )
 
     if not token:
-        raise RuntimeError(
-            "You must log in before accessing your saved data."
-        )
+        raise RuntimeError("Please log in to access saved data.")
 
     response = requests.request(
         method=method,
@@ -127,18 +143,7 @@ def db_request(
     )
 
     if not response.ok:
-        try:
-            data = response.json()
-            message = (
-                data.get("message")
-                or data.get("details")
-                or data.get("hint")
-                or str(data)
-            )
-        except ValueError:
-            message = response.text
-
-        raise ValueError(f"Supabase database error: {message}")
+        raise _request_error(response)
 
     if response.status_code == 204 or not response.content:
         return []
